@@ -15,6 +15,7 @@ import numpy as np
 from statsmodels.stats.outliers_influence import variance_inflation_factor
 import statsmodels.formula.api as smf
 from sklearn.metrics import mean_squared_error
+from sklearn.metrics import (mean_absolute_error, r2_score)
 
 
 
@@ -24,6 +25,11 @@ df_groceries = pd.read_csv("us_average_prices_monthly (1.csv", sep=None, engine=
 # Convert dates to datetime for consistent monthly alignment across datasets.
 
 df_groceries["date"] = pd.to_datetime(df_groceries["date"])
+
+# Correcting coffee category.
+
+coffee = df_groceries["series_id"].eq("APU0000717311")
+df_groceries.loc[coffee, "category"] = "Drinks"
 
 # Focus on January 2015 through December 2025 (11 calendar years).
 
@@ -238,18 +244,34 @@ df_test = df_test.copy()
 # The data is split chronologically because the observations are monthly.
 # Earlier observations are used for training, while later observations
 # are reserved for testing the model.
-#%% Analyzing linear relationships (plottings). 
 
-x_columns = df_train.drop(["Average_Hourly_Wage"], axis=1)
+    
+    #%% Analyzing linear relationships
 
+x_columns = df_train.drop(
+    ["Average_Hourly_Wage"],
+    axis=1
+)
 
-y_column = (df_train["Average_Hourly_Wage"])
+y_column = df_train["Average_Hourly_Wage"]
 
 for predictor in list(x_columns.columns):
-    plt.figure()
-    plt.scatter(x_columns[predictor], y_column)    
-    plt.xlabel(f"{predictor}")
-    plt.ylabel(f"{y_column.name}")
+
+    plt.figure(figsize=(8, 5))
+
+    sns.regplot(
+        x=x_columns[predictor],
+        y=y_column,
+        ci=None,
+        scatter_kws={"alpha": 0.7},
+        line_kws={"color": "red"}
+    )
+
+    plt.xlabel(predictor)
+    plt.ylabel(y_column.name)
+    plt.title(
+        f"{predictor} vs. {y_column.name}"
+    )
     plt.grid()
     plt.show()
     
@@ -506,7 +528,7 @@ print(anova_comparison_theory)
 # Therefore, they should not be interpreted as significant individual
 # predictors unless their confidence intervals exclude zero.
 
-#%% Evaluating VIF for tehory model.
+#%% Evaluating VIF for theory model.
 
 # Calculating VIF. 
 
@@ -772,8 +794,7 @@ print(anova_comparison_final)
 # theory-informed variables do not jointly provide significant additional
 # explanatory power in the training data.
 
-# Both models will still be compared using the test dataset before making
-# the final model selection.
+# We ill test the dataset with the reduced_model.
 
 #%% Test Dataset - final model selection.
 
@@ -781,98 +802,170 @@ y_reduced_model = model_reduced_train.predict(df_test)
     
 mse_test_reduced = mean_squared_error(df_test["Average_Hourly_Wage"], y_reduced_model)
 
-y_theory_model = model_theory.predict(df_test)
 
-mse_theory_model = mean_squared_error(df_test["Average_Hourly_Wage"], y_theory_model)
+actual_values = df_test["Average_Hourly_Wage"]
 
-################ R score, mse.
-########### for the final model, residuals, params, VIF, heatmap. 
-########## ZOOM THE PLOTS
+test_metrics_reduced = pd.DataFrame({
+    "R-squared": [
+        r2_score(actual_values, y_reduced_model)
+    ],
+    "MSE": [
+        mean_squared_error(actual_values, y_reduced_model)
+    ],
+    "MAE": [
+        mean_absolute_error(actual_values, y_reduced_model)
+    ]
+})
+
+print(test_metrics_reduced.round(6))
+
+#%% Final Reduced Model - Parameters
+
+parameters_reduced = pd.DataFrame({
+    "Coefficient": model_reduced_train.params,
+    "P-value": model_reduced_train.pvalues,
+    "Lower CI": model_reduced_train.conf_int()[0],
+    "Upper CI": model_reduced_train.conf_int()[1]
+})
+
+print(parameters_reduced.round(6))
+
+#%% Final Reduced Model - VIF
+
+reduced_predictors = [
+    column
+    for column in model_reduced_train.model.exog_names
+    if column != "Intercept"
+]
+
+x_reduced_vif = df_train[
+    reduced_predictors
+].copy()
+
+x_reduced_vif = sm.add_constant(
+    x_reduced_vif,
+    has_constant="add"
+)
+
+vif_reduced_df = pd.DataFrame({
+    "Predictor": [
+        column
+        for column in x_reduced_vif.columns
+        if column != "const"
+    ],
+    "VIF": [
+        variance_inflation_factor(
+            x_reduced_vif.values,
+            i
+        )
+        for i, column in enumerate(x_reduced_vif.columns)
+        if column != "const"
+    ]
+})
+
+print(
+    vif_reduced_df.sort_values(
+        by="VIF",
+        ascending=False
+    ).round(4)
+)
+
+#%% Final Reduced Model - Test Residuals
+
+residuals_reduced = (
+    actual_values - y_reduced_model
+)
+
+# Residuals vs. predicted values
+
+plt.figure(figsize=(10, 6))
+
+plt.scatter(
+    y_reduced_model,
+    residuals_reduced,
+    alpha=0.7
+)
+
+plt.axhline(
+    y=0,
+    color="red",
+    linestyle="--"
+)
+
+plt.xlabel("Predicted Values")
+plt.ylabel("Residuals")
+plt.title(
+    "Final Reduced Model: Test Residuals vs. Predicted Values"
+)
+
+plt.grid()
+plt.tight_layout()
+plt.show()
 
 
+# Histogram of residuals
 
-# Creating comparison table
+plt.figure(figsize=(10, 6))
 
-models_selection = {
-    "Full Model": model_full,
-    "Reduced Model": model_reduced_train,
-    "Theory-Informed Reduced Model": model_theory,
-    "Stepwise Selection": result_step_press}
+plt.hist(
+    residuals_reduced,
+    bins=10,
+    edgecolor="black"
+)
 
-# Creating residuals for both models on the test dataset
+plt.xlabel("Residuals")
+plt.ylabel("Frequency")
+plt.title(
+    "Final Reduced Model: Test Histogram of Residuals"
+)
 
-test_models = {
-    "Reduced Model": y_reduced_model,
-    "Theory-Informed Reduced Model": y_theory_model
-}
-
-for model_name, predictions in test_models.items():
-
-    actual_values = df_test["Average_Hourly_Wage"]
-
-    residuals = (
-        actual_values - predictions
-    )
+plt.grid()
+plt.tight_layout()
+plt.show()
 
 
-    # Residuals vs. predicted values
+# Q-Q plot of residuals
 
-    plt.figure()
+sm.qqplot(
+    residuals_reduced.dropna(),
+    line="45",
+    fit=True
+)
 
-    plt.scatter(
-        predictions,
-        residuals
-    )
+plt.title(
+    "Final Reduced Model: Test Q-Q Plot of Residuals"
+)
 
-    plt.axhline(
-        y=0,
-        color="red",
-        linestyle="--"
-    )
+plt.grid()
+plt.tight_layout()
+plt.show()
 
-    plt.xlabel("Predicted Values")
-    plt.ylabel("Residuals")
-    plt.title(
-        f"{model_name}: Residuals vs. Predicted Values"
-    )
-    plt.grid()
-    plt.show()
+#%% Final Reduced Model - Correlation Heatmap
 
+heatmap_columns = (
+    reduced_predictors
+    + ["Average_Hourly_Wage"]
+)
 
-    # Histogram of residuals
+correlation_matrix_reduced = (
+    df_train[heatmap_columns]
+    .corr()
+    .round(3)
+)
 
-    plt.figure()
+plt.figure(figsize=(10, 8))
 
-    plt.hist(
-        residuals,
-        bins=10,
-        edgecolor="black"
-    )
+sns.heatmap(
+    correlation_matrix_reduced,
+    annot=True,
+    fmt=".2f",
+    cmap="coolwarm",
+    center=0
+)
 
-    plt.xlabel("Residuals")
-    plt.ylabel("Frequency")
-    plt.title(
-        f"{model_name}: Histogram of Residuals"
-    )
-    plt.grid()
-    plt.show()
+plt.title(
+    "Final Reduced Model: Correlation Matrix"
+)
 
-
-    # Q-Q plot of residuals
-
-    sm.qqplot(
-        residuals.dropna(),
-        line="45",
-        fit=True
-    )
-
-    plt.title(
-        f"{model_name}: Q-Q Plot of Residuals"
-    )
-    plt.grid()
-    plt.show()
-    
-
-
-
-
+plt.tight_layout()
+plt.show()
